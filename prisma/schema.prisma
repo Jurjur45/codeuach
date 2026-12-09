@@ -1,20 +1,23 @@
 // =============================================================================
-// CodeUACh — modelo de datos
+// CodeUACh — modelo de datos (Prisma 7 sobre el PostgreSQL de Supabase)
 //
-// Escrito como schema de Prisma porque se lee bien y, si más adelante se
-// adopta Prisma, `prisma migrate dev` genera el SQL sin reescribir nada.
-// Hoy es un documento: el proyecto todavía no tiene Prisma instalado.
+// Las URLs de conexión no van aquí: están en prisma.config.ts (migraciones) y
+// en src/lib/db.ts (la página). Las decisiones y las preguntas abiertas están
+// en docs/modelo-de-datos.md.
 //
-// Las decisiones y las preguntas abiertas están en docs/modelo-de-datos.md.
+// Reparto con el juez virtual: el juez guarda lo que necesita para juzgar
+// (enunciado, ejemplos, casos ocultos, límites) y nosotros lo que necesita la
+// plataforma (quién, en qué ramo, con qué plazo y puntaje). Cada `Problema` y
+// cada `Envio` de aquí apunta a su par del juez con `juezId`.
 // =============================================================================
 
 generator client {
-  provider = "prisma-client-js"
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
 }
 
 datasource db {
   provider = "postgresql"
-  url      = env("DATABASE_URL")
 }
 
 // =============================================================================
@@ -28,37 +31,39 @@ enum RolGlobal {
 }
 
 model Usuario {
-  id           String    @id @default(cuid())
+  /// El mismo id de la cuenta en Supabase Auth (auth.users.id). Supabase Auth
+  /// se encarga de la contraseña y de verificar el correo; aquí sólo vive el
+  /// perfil. No hay llave foránea a auth.users porque Prisma no administra ese
+  /// esquema: el código crea la fila al primer ingreso.
+  id     String    @id @db.Uuid
   /// Institucional. El dominio decide si la cuenta puede existir.
-  correo       String    @unique
+  correo String    @unique
   /// El nick que se muestra en el foro y en el ranking ("jurjur45").
-  handle       String    @unique
-  nombre       String
-  /// Nulo mientras se use únicamente el correo institucional como identidad.
-  claveHash    String?
-  rol          RolGlobal @default(ESTUDIANTE)
+  handle String    @unique
+  nombre String
+  rol    RolGlobal @default(ESTUDIANTE)
 
-  carreraId    String?
-  carrera      Carrera?  @relation(fields: [carreraId], references: [id], onDelete: SetNull)
+  carreraId String?
+  carrera   Carrera? @relation(fields: [carreraId], references: [id], onDelete: SetNull)
 
   /// Rating global, al estilo Codeforces. Arranca en 800.
-  rating       Int       @default(800)
+  rating Int @default(800)
 
-  correoVerificadoEn DateTime?
-  creadoEn           DateTime  @default(now())
-  ultimoAccesoEn     DateTime?
+  creadoEn       DateTime  @default(now())
+  ultimoAccesoEn DateTime?
   /// Baja lógica: se conserva para no romper el historial del foro.
-  desactivadoEn      DateTime?
+  desactivadoEn  DateTime?
 
-  inscripciones     Inscripcion[]
-  inscripcionesResueltas Inscripcion[] @relation("ResueltaPor")
-  problemasCreados  Problema[]
-  envios            Envio[]
-  hilos             Hilo[]
-  mensajes          Mensaje[]
-  votos             VotoUtil[]
-  puntajes          PuntajeRamo[]
-  historialRating   CambioRating[]
+  inscripciones          Inscripcion[]
+  inscripcionesResueltas Inscripcion[]  @relation("ResueltaPor")
+  problemasCreados       Problema[]
+  editoriales            Editorial[]
+  envios                 Envio[]
+  hilos                  Hilo[]
+  mensajes               Mensaje[]
+  votos                  VotoUtil[]
+  puntajes               PuntajeRamo[]
+  historialRating        CambioRating[]
 
   @@index([rating(sort: Desc)])
   @@map("usuarios")
@@ -93,7 +98,7 @@ model Carrera {
 // =============================================================================
 
 model Ramo {
-  id          String  @id @default(cuid())
+  id          String @id @default(cuid())
   /// "INFO134"
   codigo      String
   nombre      String
@@ -102,10 +107,10 @@ model Ramo {
   semestre    String
 
   /// Si está cerrado, no se aceptan solicitudes nuevas aunque el ramo se vea.
-  aceptaSolicitudes Boolean @default(true)
+  aceptaSolicitudes Boolean   @default(true)
   /// Un ramo archivado sigue siendo consultable pero no recibe envíos.
   archivadoEn       DateTime?
-  creadoEn          DateTime @default(now())
+  creadoEn          DateTime  @default(now())
 
   inscripciones Inscripcion[]
   asignaciones  AsignacionProblema[]
@@ -118,8 +123,8 @@ model Ramo {
 }
 
 /// Ningún rol corrige envíos: eso es siempre del juez. Un docente publica
-/// enunciados, fija plazos y puntajes, resuelve solicitudes de inscripción y
-/// ve el rendimiento del curso.
+/// problemas, fija plazos y puntajes, resuelve solicitudes de inscripción y ve
+/// el rendimiento del curso.
 enum RolEnRamo {
   ESTUDIANTE
   /// Un ayudante es estudiante de su carrera y docente-auxiliar aquí.
@@ -140,23 +145,23 @@ enum EstadoInscripcion {
 /// nueva, se vuelve a PENDIENTE al re-solicitar. El registro de quién resolvió
 /// qué y cuándo queda en MovimientoInscripcion.
 model Inscripcion {
-  id       String            @id @default(cuid())
-  usuarioId String
-  usuario  Usuario           @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
-  ramoId   String
-  ramo     Ramo              @relation(fields: [ramoId], references: [id], onDelete: Cascade)
+  id        String  @id @default(cuid())
+  usuarioId String  @db.Uuid
+  usuario   Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  ramoId    String
+  ramo      Ramo    @relation(fields: [ramoId], references: [id], onDelete: Cascade)
 
-  rol      RolEnRamo         @default(ESTUDIANTE)
-  estado   EstadoInscripcion @default(PENDIENTE)
+  rol    RolEnRamo         @default(ESTUDIANTE)
+  estado EstadoInscripcion @default(PENDIENTE)
 
   /// Lo que el estudiante escribe al pedir el ingreso.
   mensajeSolicitud String?
   motivoRechazo    String?
 
-  solicitadaEn DateTime  @default(now())
-  resueltaEn   DateTime?
-  resueltaPorId String?
-  resueltaPor   Usuario? @relation("ResueltaPor", fields: [resueltaPorId], references: [id], onDelete: SetNull)
+  solicitadaEn  DateTime  @default(now())
+  resueltaEn    DateTime?
+  resueltaPorId String?   @db.Uuid
+  resueltaPor   Usuario?  @relation("ResueltaPor", fields: [resueltaPorId], references: [id], onDelete: SetNull)
 
   movimientos MovimientoInscripcion[]
 
@@ -169,14 +174,14 @@ model Inscripcion {
 /// Bitácora de la inscripción: sin esto, un re-ingreso tras un rechazo borra
 /// la historia. Sirve para auditar quién aprobó a quién.
 model MovimientoInscripcion {
-  id            String            @id @default(cuid())
+  id            String             @id @default(cuid())
   inscripcionId String
-  inscripcion   Inscripcion       @relation(fields: [inscripcionId], references: [id], onDelete: Cascade)
+  inscripcion   Inscripcion        @relation(fields: [inscripcionId], references: [id], onDelete: Cascade)
   desde         EstadoInscripcion?
   hacia         EstadoInscripcion
-  porUsuarioId  String?
+  porUsuarioId  String?            @db.Uuid
   nota          String?
-  ocurridoEn    DateTime          @default(now())
+  ocurridoEn    DateTime           @default(now())
 
   @@index([inscripcionId, ocurridoEn])
   @@map("movimientos_inscripcion")
@@ -188,53 +193,61 @@ model MovimientoInscripcion {
 // Un problema existe por sí solo. Que aparezca en un ramo, con plazo y puntaje,
 // es una asignación aparte: así el mismo problema se reutiliza entre semestres
 // y cae a práctica libre sin duplicarse.
+//
+// El enunciado, los ejemplos, los casos ocultos y los límites viven en el
+// juez: aquí sólo hay lo que el juez no sabe (autor, dificultad, temas, cuándo
+// se libera). El título se copia para poder listar sin llamar al juez.
 // =============================================================================
 
 model Tema {
-  id        String          @id @default(cuid())
-  nombre    String          @unique
-  slug      String          @unique
+  id        String           @id @default(cuid())
+  nombre    String           @unique
+  slug      String           @unique
   problemas TemaEnProblema[]
 
   @@map("temas")
 }
 
+/// Sólo los que acepta el juez. C++ compila con g++ -O2 -std=c++17; Python es 3.11.
 enum Lenguaje {
-  PYTHON
   CPP
-  JAVA
+  PYTHON
+}
+
+/// Copia del estado del problema en el juez. Un problema nace PREPARANDO
+/// mientras el juez corre la solución oficial para generar las salidas.
+enum EstadoProblema {
+  PREPARANDO
+  LISTO
+  ERROR
 }
 
 model Problema {
   id     String @id @default(cuid())
+  /// El id del problema en el juez virtual.
+  juezId Int    @unique
   slug   String @unique
   titulo String
 
-  /// Markdown. Se guardan por separado porque la pantalla los muestra como
-  /// secciones distintas, igual que en el hilo del enunciado.
-  enunciado      String
-  formatoEntrada String
-  formatoSalida  String
-  notas          String?
-
-  limiteTiempoMs   Int @default(1000)
-  limiteMemoriaMb  Int @default(256)
+  estado EstadoProblema @default(PREPARANDO)
 
   /// Dificultad al estilo Codeforces (800–3500). Tiñe la fila en la lista.
-  dificultad Int
+  /// Nula hasta que el docente la fije.
+  dificultad Int?
 
-  autorId String
-  autor   Usuario @relation(fields: [autorId], references: [id], onDelete: Restrict)
+  /// Nulo si el problema se creó directo en el juez, sin pasar por CodeUACh,
+  /// o si la cuenta de quien lo creó se borró.
+  autorId String?  @db.Uuid
+  autor   Usuario? @relation(fields: [autorId], references: [id], onDelete: SetNull)
 
   /// Práctica libre: nulo = todavía no liberado. Se llena cuando venció el
   /// plazo en todos los ramos donde estaba asignado.
   libreDesde DateTime?
 
-  creadoEn    DateTime  @default(now())
+  creadoEn      DateTime @default(now())
   actualizadoEn DateTime @updatedAt
 
   temas        TemaEnProblema[]
-  casos        CasoDePrueba[]
   asignaciones AsignacionProblema[]
   envios       Envio[]
   editorial    Editorial?
@@ -255,43 +268,15 @@ model TemaEnProblema {
 
 /// La explicación oficial. Se publica cuando cierra el plazo, no antes.
 model Editorial {
-  id         String   @id @default(cuid())
-  problemaId String   @unique
-  problema   Problema @relation(fields: [problemaId], references: [id], onDelete: Cascade)
-  cuerpo     String
-  autorId    String
+  id          String    @id @default(cuid())
+  problemaId  String    @unique
+  problema    Problema  @relation(fields: [problemaId], references: [id], onDelete: Cascade)
+  cuerpo      String
+  autorId     String    @db.Uuid
+  autor       Usuario   @relation(fields: [autorId], references: [id], onDelete: Restrict)
   publicadoEn DateTime?
 
   @@map("editoriales")
-}
-
-/// Un caso de prueba. Las entradas grandes no caben cómodas en la base: para
-/// eso están los campos *Ruta, que apuntan al almacenamiento de archivos.
-/// Regla: se usa el campo en texto o la ruta, nunca los dos.
-model CasoDePrueba {
-  id         String   @id @default(cuid())
-  problemaId String
-  problema   Problema @relation(fields: [problemaId], references: [id], onDelete: Cascade)
-
-  orden       Int
-  /// Lo que se muestra en la tabla de resultados: "límites", "aleatorio".
-  descripcion String?
-
-  entrada            String?
-  salidaEsperada     String?
-  entradaRuta        String?
-  salidaEsperadaRuta String?
-
-  /// Los de ejemplo se muestran en el enunciado; el resto nunca se expone.
-  esEjemplo Boolean @default(false)
-  /// Para puntaje parcial: los casos del mismo grupo se aprueban juntos.
-  grupo     Int     @default(0)
-  puntos    Int     @default(0)
-
-  resultados ResultadoCaso[]
-
-  @@unique([problemaId, orden])
-  @@map("casos_de_prueba")
 }
 
 /// El problema publicado dentro de un ramo: aquí viven la letra, el plazo y el
@@ -305,8 +290,8 @@ model AsignacionProblema {
 
   /// "A", "B", "C"…
   etiqueta    String
-  puntaje     Int      @default(100)
-  obligatorio Boolean  @default(true)
+  puntaje     Int     @default(100)
+  obligatorio Boolean @default(true)
 
   publicadoEn DateTime  @default(now())
   /// Pasado el cierre los envíos se siguen juzgando, pero no suman puntaje.
@@ -322,13 +307,18 @@ model AsignacionProblema {
 }
 
 // =============================================================================
-// Envíos y juzgamiento
+// Envíos
+//
+// El juez los juzga a nombre de la cuenta de servicio de CodeUACh, así que
+// quién envió qué sólo se sabe aquí. El veredicto se copia del juez cuando
+// deja de estar en cola o juzgándose.
 // =============================================================================
 
 enum EstadoEnvio {
+  /// QUEUED en el juez.
   EN_COLA
-  COMPILANDO
-  EJECUTANDO
+  /// RUNNING en el juez.
+  JUZGANDO
   LISTO
 }
 
@@ -336,72 +326,57 @@ enum Veredicto {
   ACEPTADO
   INCORRECTO
   TIEMPO_EXCEDIDO
-  MEMORIA_EXCEDIDA
-  ERROR_COMPILACION
+  /// Incluye la memoria excedida: el juez no la distingue.
   ERROR_EJECUCION
+  ERROR_COMPILACION
   /// Falló el juez, no el código del estudiante: no cuenta como intento.
   ERROR_INTERNO
 }
 
 /// El veredicto lo pone el juez y nadie más: no hay campo de corrección manual
-/// ni de revisor, a propósito. Un docente que discrepa corrige el caso de
-/// prueba o el enunciado, no el resultado.
+/// ni de revisor, a propósito. Un docente que discrepa corrige el problema, no
+/// el resultado.
 model Envio {
-  id        String   @id @default(cuid())
-  usuarioId String
-  usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  id     String @id @default(cuid())
+  /// El id del envío en el juez virtual.
+  juezId Int    @unique
+
+  usuarioId  String   @db.Uuid
+  usuario    Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   problemaId String
-  problema  Problema @relation(fields: [problemaId], references: [id], onDelete: Restrict)
+  problema   Problema @relation(fields: [problemaId], references: [id], onDelete: Restrict)
 
   /// Nulo cuando el envío es de práctica libre: ese no suma puntaje de ramo.
   asignacionId String?
   asignacion   AsignacionProblema? @relation(fields: [asignacionId], references: [id], onDelete: SetNull)
 
   lenguaje     Lenguaje
+  /// El juez no devuelve el código, así que se guarda aquí para mostrarlo.
   codigoFuente String
 
   estado    EstadoEnvio @default(EN_COLA)
   veredicto Veredicto?
 
-  tiempoMaxMs   Int?
-  memoriaMaxKb  Int?
-  casosCorrectos Int @default(0)
-  casosTotales   Int @default(0)
-  /// Ya descontado el atraso, si la asignación estaba cerrada queda en 0.
+  casosCorrectos Int?
+  casosTotales   Int?
+  /// El caso más lento.
+  tiempoMaxMs    Int?
+  /// El motivo del fallo; en un error de compilación, el log del compilador.
+  detalle        String?
+  /// Ya descontado el atraso: si la asignación estaba cerrada queda en 0.
   puntajeObtenido Int @default(0)
-
-  /// Sólo la salida del compilador. Nunca la salida esperada de un caso oculto.
-  mensajeCompilador String?
 
   enviadoEn DateTime  @default(now())
   juzgadoEn DateTime?
 
-  resultados ResultadoCaso[]
-  mensajes   Mensaje[]
+  mensajes Mensaje[]
 
   /// El historial del estudiante y la lista de envíos del ramo.
   @@index([usuarioId, enviadoEn(sort: Desc)])
   @@index([asignacionId, veredicto])
+  /// Los pendientes que hay que volver a consultar al juez.
   @@index([estado, enviadoEn])
   @@map("envios")
-}
-
-model ResultadoCaso {
-  id      String       @id @default(cuid())
-  envioId String
-  envio   Envio        @relation(fields: [envioId], references: [id], onDelete: Cascade)
-  casoId  String
-  caso    CasoDePrueba @relation(fields: [casoId], references: [id], onDelete: Cascade)
-
-  veredicto  Veredicto
-  tiempoMs   Int?
-  memoriaKb  Int?
-  /// Se guarda recortada y sólo para casos de ejemplo, para poder depurar sin
-  /// filtrar los ocultos.
-  salidaObtenida String?
-
-  @@unique([envioId, casoId])
-  @@map("resultados_caso")
 }
 
 // =============================================================================
@@ -431,7 +406,7 @@ model Hilo {
   asignacionId String?             @unique
   asignacion   AsignacionProblema? @relation(fields: [asignacionId], references: [id], onDelete: Cascade)
 
-  autorId String
+  autorId String  @db.Uuid
   autor   Usuario @relation(fields: [autorId], references: [id], onDelete: Restrict)
 
   fijado  Boolean @default(false)
@@ -452,7 +427,7 @@ model Mensaje {
   hiloId String
   hilo   Hilo   @relation(fields: [hiloId], references: [id], onDelete: Cascade)
 
-  autorId String
+  autorId String  @db.Uuid
   autor   Usuario @relation(fields: [autorId], references: [id], onDelete: Restrict)
 
   cuerpo String
@@ -467,8 +442,8 @@ model Mensaje {
   envioId String?
   envio   Envio?  @relation(fields: [envioId], references: [id], onDelete: SetNull)
 
-  creadoEn   DateTime  @default(now())
-  editadoEn  DateTime?
+  creadoEn    DateTime  @default(now())
+  editadoEn   DateTime?
   /// Baja lógica: el hueco rompería la numeración del hilo.
   eliminadoEn DateTime?
 
@@ -481,7 +456,7 @@ model Mensaje {
 /// "N personas marcaron esto como útil". Tabla y no contador, para que nadie
 /// vote dos veces y para poder deshacerlo.
 model VotoUtil {
-  usuarioId String
+  usuarioId String   @db.Uuid
   usuario   Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   mensajeId String
   mensaje   Mensaje  @relation(fields: [mensajeId], references: [id], onDelete: Cascade)
@@ -499,15 +474,15 @@ model VotoUtil {
 /// en cada carga de página y recalcularlo cada vez no escala.
 /// Se recalcula cuando un envío pasa a LISTO.
 model PuntajeRamo {
-  usuarioId String
+  usuarioId String  @db.Uuid
   usuario   Usuario @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
   ramoId    String
   ramo      Ramo    @relation(fields: [ramoId], references: [id], onDelete: Cascade)
 
-  problemasResueltos Int @default(0)
-  puntajeTotal       Int @default(0)
+  problemasResueltos Int       @default(0)
+  puntajeTotal       Int       @default(0)
   ultimoEnvioEn      DateTime?
-  actualizadoEn      DateTime @updatedAt
+  actualizadoEn      DateTime  @updatedAt
 
   @@id([usuarioId, ramoId])
   @@index([ramoId, puntajeTotal(sort: Desc)])
@@ -525,11 +500,11 @@ enum MotivoCambioRating {
 /// El "+47" de la tabla de top rating sale de aquí, sumando los cambios de la
 /// última semana.
 model CambioRating {
-  id        String             @id @default(cuid())
-  usuarioId String
-  usuario   Usuario            @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
-  motivo    MotivoCambioRating
-  delta     Int
+  id         String             @id @default(cuid())
+  usuarioId  String             @db.Uuid
+  usuario    Usuario            @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  motivo     MotivoCambioRating
+  delta      Int
   /// El rating después de aplicar el cambio; evita recomputar la serie.
   valorFinal Int
   referencia String?

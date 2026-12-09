@@ -1,235 +1,411 @@
 // La costura entre la interfaz y el origen de los datos.
 //
-// Por ahora devuelven datos de ejemplo escritos a mano (para la presentación).
-// Cuando exista la base de datos, lo único que cambia es el cuerpo de estas
-// funciones; las pantallas no se tocan.
+// Las pantallas sólo conocen los tipos de src/lib/tipos.ts; de dónde salen es
+// asunto de este archivo:
 //
-// Son async a propósito, aunque hoy no esperen nada: las páginas ya las llaman
-// como componentes de servidor asíncronos, así que conectar Prisma no cambiará
-// la forma de ninguna pantalla.
+// - Personas, envíos, ranking, ramos, avisos: nuestra base (Supabase, Prisma).
+// - Problemas (enunciado, ejemplos, límites, estado): el juez virtual. La base
+//   guarda una copia mínima de cada uno para poder contarlos y enlazarlos.
+//
+// Si el juez no responde, el error sube hasta src/app/error.tsx. El índice no
+// llama al juez, así que sigue funcionando aunque el juez esté caído.
 
+import "server-only";
+import { cache } from "react";
+import type { Prisma } from "@/generated/prisma/client";
+import type { UsuarioActual } from "./auth";
+import { db } from "./db";
+import { diaEnChile, haceCuanto } from "./formato";
+import * as juez from "./juez/api";
+import * as traducir from "./juez/traducir";
+import { estadoProblemaDb, listarEnvios } from "./sincronizar";
 import type {
   Aviso,
-  Autor,
   Categoria,
-  Estadisticas,
   EstadoEnProblema,
-  EnvioFila,
-  Hilo,
+  Estadisticas,
+  Fila,
+  Intento,
   PerfilUsuario,
-  ProblemaDelSet,
-  ResumenVeredictos,
+  ProblemaDetalle,
+  ProblemaResumen,
   TopUsuario,
-  UsuarioEnLinea,
 } from "./tipos";
 
+const DIA_MS = 24 * 60 * 60 * 1000;
+
+// =============================================================================
+// Ranking
+// =============================================================================
+
+/** Cuántos problemas distintos resolvió cada usuario. */
+async function resueltosPorUsuario(): Promise<Map<string, number>> {
+  const filas = await db().$queryRaw<{ usuarioId: string; n: number }[]>`
+    select "usuarioId", count(distinct "problemaId")::int as n
+    from envios
+    where veredicto = 'ACEPTADO'
+    group by "usuarioId"`;
+  return new Map(filas.map((f) => [f.usuarioId, f.n]));
+}
+
+/** Cuánto cambió el rating de cada usuario en los últimos 7 días. */
+async function deltasDeLaSemana(): Promise<Map<string, number>> {
+  const filas = await db().cambioRating.groupBy({
+    by: ["usuarioId"],
+    where: { ocurridoEn: { gte: new Date(Date.now() - 7 * DIA_MS) } },
+    _sum: { delta: true },
+  });
+  return new Map(filas.map((f) => [f.usuarioId, f._sum.delta ?? 0]));
+}
+
+type FilaRanking = Omit<TopUsuario, "yo"> & { id: string };
+
 /**
- * Las secciones de la portada. Los títulos son estructura del producto y
- * se quedan; las filas salen de la base.
- *
- * TODO: `Ramo` filtrado por semestre vigente, con el conteo de
- * `AsignacionProblema` y `Envio`, y el último envío de cada uno.
+ * Todos los miembros ordenados: rating, después problemas resueltos, después
+ * antigüedad. Se calcula una vez por petición aunque lo pidan varias partes.
  */
-export async function obtenerCategorias(): Promise<Categoria[]> {
+const ranking = cache(async (): Promise<FilaRanking[]> => {
+  const [usuarios, resueltos, deltas] = await Promise.all([
+    db().usuario.findMany({
+      where: { desactivadoEn: null },
+      select: { id: true, handle: true, rating: true, creadoEn: true, carrera: { select: { nombreCorto: true } } },
+    }),
+    resueltosPorUsuario(),
+    deltasDeLaSemana(),
+  ]);
+
+  return usuarios
+    .map((u) => ({
+      id: u.id,
+      usuario: u.handle,
+      carrera: u.carrera?.nombreCorto ?? "",
+      rating: u.rating,
+      resueltos: resueltos.get(u.id) ?? 0,
+      delta: deltas.get(u.id) ?? 0,
+      creadoEn: u.creadoEn.getTime(),
+    }))
+    .sort((a, b) => b.rating - a.rating || b.resueltos - a.resueltos || a.creadoEn - b.creadoEn)
+    .map((f, i) => ({
+      id: f.id,
+      usuario: f.usuario,
+      carrera: f.carrera,
+      rating: f.rating,
+      resueltos: f.resueltos,
+      delta: f.delta,
+      puesto: i + 1,
+    }));
+});
+
+/** El ranking para mostrar, marcando la fila propia. Sin `limite`, completo. */
+export async function obtenerRanking(yoId?: string, limite?: number): Promise<TopUsuario[]> {
+  const filas = await ranking();
+  return filas.slice(0, limite).map(({ id, ...f }) => ({ ...f, yo: id === yoId }));
+}
+
+// =============================================================================
+// Portada
+// =============================================================================
+
+/** El resumen del usuario con sesión: lo primero que ve al entrar. */
+export async function obtenerPerfil(u: UsuarioActual): Promise<PerfilUsuario> {
+  const [filas, envios, cambios, carrera] = await Promise.all([
+    ranking(),
+    db().envio.findMany({
+      where: { usuarioId: u.id },
+      orderBy: { enviadoEn: "desc" },
+      take: 2000,
+      select: {
+        problemaId: true,
+        estado: true,
+        veredicto: true,
+        enviadoEn: true,
+        problema: { select: { titulo: true } },
+        asignacion: { select: { ramo: { select: { codigo: true } } } },
+      },
+    }),
+    db().cambioRating.findMany({
+      where: { usuarioId: u.id },
+      orderBy: { ocurridoEn: "asc" },
+      select: { delta: true, valorFinal: true, ocurridoEn: true },
+    }),
+    db().usuario.findUnique({ where: { id: u.id }, select: { carrera: { select: { nombre: true } } } }),
+  ]);
+
+  // --- Puesto y rival -------------------------------------------------------
+  const i = filas.findIndex((f) => f.id === u.id);
+  const yo = filas[i];
+  const otro = i === 0 ? filas[1] : filas[i - 1];
+
+  // --- Problemas y envíos ---------------------------------------------------
+  const resueltos = new Set(envios.filter((e) => e.veredicto === "ACEPTADO").map((e) => e.problemaId));
+  const tocados = new Set(envios.map((e) => e.problemaId));
+  // Un error interno es culpa del juez, no cuenta para la aceptación.
+  const juzgados = envios.filter((e) => e.estado === "LISTO" && e.veredicto !== "ERROR_INTERNO");
+  const aceptados = juzgados.filter((e) => e.veredicto === "ACEPTADO").length;
+
+  const ultimosResueltos: PerfilUsuario["ultimosResueltos"] = [];
+  const vistos = new Set<string>();
+  for (const e of envios) {
+    if (e.veredicto !== "ACEPTADO" || vistos.has(e.problemaId)) continue;
+    vistos.add(e.problemaId);
+    ultimosResueltos.push({
+      nombre: e.problema.titulo,
+      ramo: e.asignacion?.ramo.codigo ?? "Práctica libre",
+      cuando: haceCuanto(e.enviadoEn),
+    });
+    if (ultimosResueltos.length === 3) break;
+  }
+
+  // --- Racha: días seguidos (en hora de Chile) resolviendo al menos un ------
+  // problema, es decir, con al menos un envío Aceptado. Un envío incorrecto
+  // no la mantiene. Vale también volver a resolver uno ya resuelto.
+  const dias = new Set(envios.filter((e) => e.veredicto === "ACEPTADO").map((e) => diaEnChile(e.enviadoEn)));
+  const anterior = (dia: string) => new Date(Date.parse(`${dia}T12:00:00Z`) - DIA_MS).toISOString().slice(0, 10);
+  let dia = diaEnChile(new Date());
+  const rachaHoy = dias.has(dia);
+  // Si hoy todavía no resuelve nada, la racha de ayer sigue viva hasta la medianoche.
+  if (!rachaHoy) dia = anterior(dia);
+  let racha = 0;
+  while (dias.has(dia)) {
+    racha++;
+    dia = anterior(dia);
+  }
+
+  // --- Rating: al cierre de cada una de las últimas 7 semanas ---------------
+  const inicial = cambios.length > 0 ? cambios[0].valorFinal - cambios[0].delta : u.rating;
+  const ratingEn = (t: number) => {
+    let r = inicial;
+    for (const c of cambios) {
+      if (c.ocurridoEn.getTime() > t) break;
+      r = c.valorFinal;
+    }
+    return r;
+  };
+  const ahora = Date.now();
+  const historial = Array.from({ length: 7 }, (_, k) => ratingEn(ahora - (6 - k) * 7 * DIA_MS));
+  const deltaSemana = cambios
+    .filter((c) => c.ocurridoEn.getTime() >= ahora - 7 * DIA_MS)
+    .reduce((s, c) => s + c.delta, 0);
+
+  return {
+    handle: u.handle,
+    carrera: carrera?.carrera?.nombre ?? null,
+    rating: u.rating,
+    puesto: yo?.puesto ?? filas.length + 1,
+    totalUsuarios: filas.length,
+    resueltos: resueltos.size,
+    intentados: [...tocados].filter((p) => !resueltos.has(p)).length,
+    envios: envios.length,
+    aceptacion: juzgados.length > 0 ? Math.round((aceptados / juzgados.length) * 100) : 0,
+    racha,
+    rachaHoy,
+    ultimosResueltos,
+    deltaSemana,
+    historial,
+    rival: otro && otro.id !== u.id ? { handle: otro.usuario, rating: otro.rating, puesto: otro.puesto } : null,
+  };
+}
+
+/** El último envío que cumple `where`, para la columna «Último envío». */
+async function ultimoEnvio(where: Prisma.EnvioWhereInput): Promise<Fila["ultimo"]> {
+  const e = await db().envio.findFirst({
+    where,
+    orderBy: { enviadoEn: "desc" },
+    select: {
+      enviadoEn: true,
+      problema: { select: { titulo: true, juezId: true } },
+      usuario: { select: { handle: true, rating: true } },
+    },
+  });
+  return e
+    ? {
+        que: e.problema.titulo,
+        href: `/problemas/${e.problema.juezId}`,
+        quien: e.usuario.handle,
+        rating: e.usuario.rating,
+        cuando: haceCuanto(e.enviadoEn),
+      }
+    : null;
+}
+
+/** El icono de carpeta: ¿le queda algo por resolver a quien mira? */
+function icono(total: number, resueltosPorMi: number | null): Fila["icono"] {
+  if (resueltosPorMi === null || total === 0) return "normal";
+  return resueltosPorMi >= total ? "listo" : "nuevo";
+}
+
+/** Las secciones de la portada. Por ahora sólo la práctica libre: la
+ *  plataforma no usa ramos (las tablas existen en la base, sin uso). */
+export async function obtenerCategorias(usuarioId?: string): Promise<Categoria[]> {
+  const [listos, enviosPractica, ultimoPractica, misResueltos] = await Promise.all([
+    db().problema.count({ where: { estado: "LISTO" } }),
+    db().envio.count({ where: { asignacionId: null } }),
+    ultimoEnvio({ asignacionId: null }),
+    usuarioId
+      ? db().envio.findMany({
+          where: { usuarioId, veredicto: "ACEPTADO", problema: { estado: "LISTO" } },
+          distinct: ["problemaId"],
+          select: { problemaId: true },
+        })
+      : Promise.resolve(null),
+  ]);
+
   return [
     {
       id: "practica",
       titulo: "Práctica libre",
-      nota: "Abierto a toda la universidad",
-      vacio: "Todavía no hay problemas liberados a práctica libre.",
+      nota: "Abierto a cualquier cuenta",
+      vacio: "Todavía no hay problemas publicados.",
       filas: [
         {
-          slug: "iniciacion",
-          titulo: "Problemas de iniciación",
-          desc: "Para quien recién empieza: entrada, salida y ciclos.",
-          etiquetas: ["principiante"],
-          problemas: 20,
-          envios: 3210,
-          ultimo: { que: "Suma de dos números", quien: "jurjur45", rating: 2650, cuando: "hace 12 min" },
-          icono: "nuevo",
-        },
-        {
-          slug: "strings",
-          titulo: "Strings y arreglos",
-          desc: "Recorridos, conteos y manipulación de texto.",
-          etiquetas: ["strings", "arreglos"],
-          problemas: 14,
-          envios: 1845,
-          ultimo: { que: "Cuenta de vocales", quien: "matias2005-20", rating: 100, cuando: "hace 40 min" },
-          icono: "listo",
-        },
-        {
-          slug: "algoritmos",
-          titulo: "Grafos y programación dinámica",
-          desc: "Problemas de nivel intermedio y avanzado para entrenar.",
-          etiquetas: ["grafos", "dp"],
-          problemas: 11,
-          envios: 902,
-          ultimo: { que: "Rutas del campus Isla Teja", quien: "Lasc19", rating: 100, cuando: "hace 3 h" },
-          icono: "normal",
+          slug: "juez",
+          titulo: "Problemas del juez",
+          href: "/problemas",
+          desc: "Todos los problemas publicados en el juez virtual.",
+          problemas: listos,
+          envios: enviosPractica,
+          ultimo: ultimoPractica,
+          icono: icono(listos, misResueltos ? misResueltos.length : null),
         },
       ],
     },
   ];
 }
 
-/** TODO: el usuario de la sesión, con sus conteos y su puesto en el ranking. */
-export async function obtenerPerfil(): Promise<PerfilUsuario> {
-  return {
-    handle: "jurjur45",
-    carrera: "Hacker",
-    rating: 2650,
-    puesto: 1,
-    totalUsuarios: 248,
-    resueltos: 187,
-    intentados: 6,
-    envios: 412,
-    aceptacion: 78,
-    racha: 36,
-    ultimosResueltos: [
-      { nombre: "Cuenta de vocales", ramo: "INFO082", cuando: "ayer" },
-      { nombre: "Suma de dos números", ramo: "INFO082", cuando: "hace 3 días" },
-      { nombre: "Pila balanceada", ramo: "INFO165", cuando: "hace 5 días" },
-    ],
-    deltaSemana: 45,
-    historial: [2380, 2425, 2410, 2490, 2545, 2605, 2650],
-    rival: { handle: "Lasc19", rating: 100, puesto: 2 },
-  };
-}
-
-/** TODO: `Usuario` ordenado por rating (y resueltos, para desempatar), con el delta desde `CambioRating`. */
-export async function obtenerTopRating(): Promise<TopUsuario[]> {
-  return [
-    { puesto: 1, usuario: "jurjur45", carrera: "Hacker", rating: 2650, resueltos: 187, delta: 45, yo: true },
-    { puesto: 2, usuario: "Lasc19", carrera: "Ing. Civil Informática", rating: 100, resueltos: 3, delta: 0 },
-    { puesto: 3, usuario: "matias2005-20", carrera: "Ing. Civil Informática", rating: 100, resueltos: 3, delta: 0 },
-    { puesto: 4, usuario: "facs2005", carrera: "Ing. Civil Electrónica", rating: 100, resueltos: 2, delta: 0 },
-    { puesto: 5, usuario: "SoulFast23", carrera: "Ing. Civil Informática", rating: 100, resueltos: 2, delta: 0 },
-  ];
-}
-
-/** TODO: sesiones con actividad en los últimos 15 minutos. */
-export async function obtenerEnLinea(): Promise<UsuarioEnLinea[]> {
-  return [
-    { usuario: "Lasc19", rating: 100 },
-    { usuario: "matias2005-20", rating: 100 },
-    { usuario: "jurjur45", rating: 2650 },
-  ];
-}
-
-/** TODO: conteos agregados. Conviene cachearlos, no contarlos en cada carga. */
 export async function obtenerEstadisticas(): Promise<Estadisticas> {
-  return {
-    enviosTotales: 7356,
-    problemasPublicados: 62,
-    miembros: 248,
-    conectados: 3,
-    miembroMasReciente: "SoulFast23",
-  };
+  const [enviosTotales, problemasPublicados, miembros, conectados, reciente] = await Promise.all([
+    db().envio.count(),
+    db().problema.count({ where: { estado: "LISTO" } }),
+    db().usuario.count({ where: { desactivadoEn: null } }),
+    db().usuario.count({ where: { ultimoAccesoEn: { gte: new Date(Date.now() - 15 * 60 * 1000) } } }),
+    db().usuario.findFirst({
+      where: { desactivadoEn: null },
+      orderBy: { creadoEn: "desc" },
+      select: { handle: true, rating: true },
+    }),
+  ]);
+  return { enviosTotales, problemasPublicados, miembros, conectados, miembroMasReciente: reciente };
 }
 
-/** TODO: el anuncio fijado vigente del ramo o de la plataforma. */
+/** El anuncio general más reciente (fijado primero): un hilo ANUNCIO sin ramo. */
 export async function obtenerAviso(): Promise<Aviso | null> {
+  const hilo = await db().hilo.findFirst({
+    where: { tipo: "ANUNCIO", ramoId: null },
+    orderBy: [{ fijado: "desc" }, { creadoEn: "desc" }],
+    select: {
+      id: true,
+      mensajes: { where: { eliminadoEn: null }, orderBy: { creadoEn: "asc" }, take: 1, select: { cuerpo: true } },
+    },
+  });
+  const mensaje = hilo?.mensajes[0];
+  return hilo && mensaje ? { id: hilo.id, cuerpo: mensaje.cuerpo } : null;
+}
+
+// =============================================================================
+// Juez virtual
+// =============================================================================
+
+/** Nulo cuando no existe, para que la página responda 404. */
+async function o404<T>(p: Promise<T>): Promise<T | null> {
+  try {
+    return await p;
+  } catch (e) {
+    if (e instanceof juez.ErrorJuez && e.status === 404) return null;
+    throw e;
+  }
+}
+
+/**
+ * Todos los problemas del juez, el más nuevo primero. De paso pone al día la
+ * copia local: crea la de los que se crearon directo en el juez y corrige el
+ * estado de los que cambiaron, para que la portada los cuente bien.
+ */
+export async function obtenerProblemas(): Promise<ProblemaResumen[]> {
+  const lista = (await juez.listarProblemas()).map(traducir.problemaResumen);
+
+  const locales = await db().problema.findMany({
+    where: { juezId: { in: lista.map((p) => p.id) } },
+    select: { juezId: true, estado: true, titulo: true },
+  });
+  const porId = new Map(locales.map((l) => [l.juezId, l]));
+  const nuevos = lista.filter((p) => !porId.has(p.id));
+  const cambiados = lista.filter((p) => {
+    const l = porId.get(p.id);
+    return l && (l.estado !== estadoProblemaDb(p.estado) || l.titulo !== p.nombre);
+  });
+
+  await Promise.all([
+    nuevos.length > 0 &&
+      db().problema.createMany({
+        data: nuevos.map((p) => ({
+          juezId: p.id,
+          slug: `p${p.id}`,
+          titulo: p.nombre,
+          estado: estadoProblemaDb(p.estado),
+        })),
+        skipDuplicates: true,
+      }),
+    ...cambiados.map((p) =>
+      db().problema.update({
+        where: { juezId: p.id },
+        data: { estado: estadoProblemaDb(p.estado), titulo: p.nombre },
+      }),
+    ),
+  ]);
+
+  return lista;
+}
+
+export async function obtenerProblema(id: number): Promise<ProblemaDetalle | null> {
+  const p = await o404(juez.verProblema(id));
+  if (!p) return null;
+  const detalle = traducir.problemaDetalle(p);
+  // La copia local guarda el estado para poder contar sin llamar al juez.
+  await db().problema.updateMany({
+    where: { juezId: id, estado: { not: estadoProblemaDb(detalle.estado) } },
+    data: { estado: estadoProblemaDb(detalle.estado), titulo: detalle.nombre },
+  });
+  return detalle;
+}
+
+/** Quién creó el problema en CodeUACh; nulo si se creó directo en el juez. */
+export async function obtenerAutorProblema(juezId: number): Promise<string | null> {
+  const p = await db().problema.findUnique({ where: { juezId }, select: { autorId: true } });
+  return p?.autorId ?? null;
+}
+
+/** Los intentos de una persona en un problema, el más reciente primero. Los
+ *  de los demás no salen del servidor. */
+export async function obtenerIntentos(problemaJuezId: number, usuarioId: string): Promise<Intento[]> {
+  return listarEnvios({ problemaJuezId, usuarioId });
+}
+
+/**
+ * Los envíos más recientes de una persona en todos los problemas, y los
+ * problemas para el formulario. Sin `usuarioId` (nadie ingresó) no hay
+ * envíos: cada uno ve sólo los suyos.
+ */
+export async function obtenerEnvios(
+  usuarioId: string | null,
+): Promise<{ problemas: ProblemaResumen[]; intentos: Intento[] }> {
+  const [problemas, intentos] = await Promise.all([
+    obtenerProblemas(),
+    usuarioId ? listarEnvios({ usuarioId }) : Promise.resolve([]),
+  ]);
+  return { problemas, intentos };
+}
+
+/** El resumen de la barra lateral a partir de los intentos de una persona. */
+export function resumirIntentos(intentos: Intento[]): EstadoEnProblema | null {
+  const juzgados = intentos.filter((i) => i.estado === "listo" && i.veredicto !== "ie");
+  if (juzgados.length === 0) return null;
+  const aceptados = juzgados.filter((i) => i.veredicto === "ac");
+  const tiempos = aceptados.map((i) => i.tiempoMs).filter((t): t is number => t !== null);
   return {
-    id: "aviso-1",
-    cuerpo: "Esta semana se liberaron 3 problemas nuevos en práctica libre.",
+    // Si alguna vez lo resolvió, eso es lo que cuenta; si no, el último veredicto.
+    veredicto: aceptados.length > 0 ? "ac" : juzgados[0].veredicto,
+    // Un error interno del juez no cuenta como intento.
+    intentos: juzgados.length,
+    mejorTiempoMs: tiempos.length > 0 ? Math.min(...tiempos) : null,
   };
-}
-
-const docente: Autor = {
-  handle: "prof.rojas",
-  rating: 2300,
-  rol: "Docente",
-  mensajes: 87,
-  desde: "mar 2024",
-};
-
-const alumno: Autor = {
-  handle: "jurjur45",
-  rating: 2650,
-  rol: "Estudiante",
-  mensajes: 14,
-  desde: "mar 2026",
-};
-
-/** TODO: `Hilo` por id, con sus mensajes paginados y el enunciado fijado. */
-export async function obtenerHilo(): Promise<Hilo | null> {
-  return {
-    titulo: "B · Cuenta de vocales",
-    limites: "1 s · 256 MB",
-    ramo: { codigo: "Práctica libre", nombre: "Strings y arreglos" },
-    mensajes: [
-      {
-        id: "m1",
-        numero: 1,
-        autor: docente,
-        cuando: "28 sep 2026, 10:00",
-        fijado: true,
-        cuerpo:
-          "Dada una palabra en minúsculas, imprime cuántas vocales tiene. La palabra tiene entre 1 y 10⁵ letras.",
-      },
-      {
-        id: "m2",
-        numero: 2,
-        autor: alumno,
-        cuando: "28 sep 2026, 18:42",
-        cuerpo: "Mi solución recorre la palabra una sola vez, así que es O(n).",
-        envio: {
-          veredicto: "ac",
-          lenguaje: "Python 3",
-          archivo: "vocales.py",
-          codigo: 'palabra = input().strip()\nprint(sum(1 for c in palabra if c in "aeiou"))',
-          casos: [
-            { n: 1, desc: "«valdivia» → «4»", ms: 10, veredicto: "ac" },
-            { n: 2, desc: "«xyz» → «0»", ms: 12, veredicto: "ac" },
-            { n: 3, desc: "palabra de 10⁵ letras", ms: 24, veredicto: "ac" },
-            { n: 4, desc: "aleatorio", ms: 11, veredicto: "ac" },
-          ],
-          resumen: "4 de 4 casos correctos · 24 ms máximo",
-        },
-      },
-    ],
-    totalMensajes: 2,
-    pagina: 1,
-    totalPaginas: 1,
-  };
-}
-
-/** TODO: los envíos del usuario en esta asignación. */
-export async function obtenerEstadoEnProblema(): Promise<EstadoEnProblema | null> {
-  return { veredicto: "ac", intentos: 2, mejorTiempoMs: 24, puntaje: 100 };
-}
-
-/** TODO: las asignaciones del ramo con el mejor veredicto del usuario. */
-export async function obtenerProblemasDelSet(): Promise<ProblemaDelSet[]> {
-  return [
-    { letra: "A", nombre: "Suma de dos números", veredicto: "ac" },
-    { letra: "B", nombre: "Cuenta de vocales", veredicto: "ac" },
-    { letra: "C", nombre: "Mochila del estudiante", veredicto: "wa" },
-    { letra: "D", nombre: "Rutas del campus Isla Teja", veredicto: "tle" },
-    { letra: "E", nombre: "Mediana en línea", veredicto: null },
-  ];
-}
-
-/** TODO: `Envio` más recientes, paginados, con usuario y problema. */
-export async function obtenerEnvios(): Promise<EnvioFila[]> {
-  return [
-    { id: 10482, cuando: "hace 2 min", usuario: "jurjur45", rating: 2650, problema: "E · Mediana en línea", lenguaje: "C++17", veredicto: "ac", tiempoMs: 46, memoriaKb: 3412 },
-    { id: 10481, cuando: "hace 4 min", usuario: "matias2005-20", rating: 100, problema: "C · Mochila del estudiante", lenguaje: "Python 3", veredicto: "tle", caso: 7, tiempoMs: 1000, memoriaKb: 14820 },
-    { id: 10480, cuando: "hace 6 min", usuario: "jurjur45", rating: 2650, problema: "E · Mediana en línea", lenguaje: "C++17", veredicto: "wa", caso: 12, tiempoMs: 41, memoriaKb: 3400 },
-    { id: 10479, cuando: "hace 9 min", usuario: "Lasc19", rating: 100, problema: "D · Rutas del campus Isla Teja", lenguaje: "C++17", veredicto: "ac", tiempoMs: 124, memoriaKb: 8920 },
-    { id: 10478, cuando: "hace 11 min", usuario: "SoulFast23", rating: 100, problema: "B · Cuenta de vocales", lenguaje: "Java 21", veredicto: "ce", tiempoMs: 0, memoriaKb: 0 },
-    { id: 10477, cuando: "hace 15 min", usuario: "facs2005", rating: 100, problema: "C · Mochila del estudiante", lenguaje: "C++17", veredicto: "ac", tiempoMs: 78, memoriaKb: 40216 },
-    { id: 10476, cuando: "hace 18 min", usuario: "jurjur45", rating: 2650, problema: "D · Rutas del campus Isla Teja", lenguaje: "C++17", veredicto: "ac", tiempoMs: 93, memoriaKb: 7844 },
-    { id: 10475, cuando: "hace 22 min", usuario: "matias2005-20", rating: 100, problema: "C · Mochila del estudiante", lenguaje: "Python 3", veredicto: "re", caso: 3, tiempoMs: 62, memoriaKb: 9120 },
-    { id: 10474, cuando: "hace 30 min", usuario: "SoulFast23", rating: 100, problema: "A · Suma de dos números", lenguaje: "Java 21", veredicto: "ac", tiempoMs: 108, memoriaKb: 21504 },
-    { id: 10473, cuando: "hace 41 min", usuario: "Lasc19", rating: 100, problema: "E · Mediana en línea", lenguaje: "C++17", veredicto: "mle", caso: 18, tiempoMs: 310, memoriaKb: 262144 },
-    { id: 10472, cuando: "hace 55 min", usuario: "jurjur45", rating: 2650, problema: "C · Mochila del estudiante", lenguaje: "C++17", veredicto: "ac", tiempoMs: 31, memoriaKb: 4096 },
-    { id: 10471, cuando: "hace 1 h", usuario: "facs2005", rating: 100, problema: "B · Cuenta de vocales", lenguaje: "C", veredicto: "ac", tiempoMs: 15, memoriaKb: 1024 },
-  ];
-}
-
-/** TODO: conteo de los envíos del usuario agrupados por veredicto. */
-export async function obtenerResumenVeredictos(): Promise<ResumenVeredictos> {
-  return { ac: 321, wa: 54, tle: 21, mle: 4, ce: 5, re: 7 };
 }

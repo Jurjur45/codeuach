@@ -49,6 +49,7 @@ export const veredictoCorto = {
   mle: "MLE",
   ce: "CE",
   re: "RE",
+  ie: "IE",
 } as const;
 
 /** Etiqueta larga, la que se usa cuando hay espacio. */
@@ -59,4 +60,11 @@ export const veredictoLargo = {
   mle: "Memoria excedida",
   ce: "Error de compilación",
   re: "Error en ejecución",
+  ie: "Error del juez",
+} as const;
+
+/** Cómo se muestra cada lenguaje del juez (C++: g++ -O2 -std=c++17). */
+export const nombreLenguaje = {
+  cpp: "C++17",
+  python: "Python 3.11",
 } as const;

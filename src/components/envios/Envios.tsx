@@ -1,200 +1,283 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Bloque, { CuerpoBloque } from "@/components/layout/Bloque";
-import Handle from "@/components/ui/Handle";
-import { numero } from "@/lib/formato";
-import { veredictoLargo } from "@/lib/rango";
-import type { EnvioFila, ProblemaDelSet } from "@/lib/tipos";
+import Vacio from "@/components/ui/Vacio";
+import { enviarSolucion } from "@/lib/acciones/juez";
+import { fecha } from "@/lib/formato";
+import { nombreLenguaje, veredictoLargo } from "@/lib/rango";
+import type { Intento, Lenguaje, ProblemaResumen } from "@/lib/tipos";
 
-// Nada de esto llega a un juez: el envío se simula en el navegador para la
-// presentación. Pasa por "en cola", recorre los casos y termina aceptado.
+// El formulario de envío y la tabla de intentos, contra el juez real.
+//
+// La tabla muestra sólo los envíos de quien tiene la sesión: el servidor no
+// manda los de nadie más.
+//
+// Enviar llama a una Server Action, que le pasa el código al juez. El juicio es
+// asíncrono: mientras un intento esté en cola o juzgándose, se consulta
+// /api/envios/{id} cada segundo hasta que tenga veredicto.
 
-const LENGUAJES = ["C++17", "Python 3", "Java 21", "C"];
-const CASOS = 8;
+type ProblemaDeLaLista = Pick<ProblemaResumen, "id" | "nombre" | "lenguajes" | "estado">;
 
-type Estado = { fase: "cola" } | { fase: "juzgando"; caso: number } | { fase: "listo" };
-type Fila = EnvioFila & { estado?: Estado };
+/** Cuántas veces se consulta antes de rendirse (~2 minutos). */
+const MAX_CONSULTAS = 120;
 
-function Veredicto({ fila }: { fila: Fila }) {
-  if (fila.estado?.fase === "cola") return <span className="juzgando">En cola…</span>;
-  if (fila.estado?.fase === "juzgando")
-    return <span className="juzgando">Ejecutando caso {fila.estado.caso}…</span>;
+const PLANTILLAS: Record<Lenguaje, string> = {
+  cpp: "#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    // tu solución\n}",
+  python: "# tu solución\na, b = map(int, input().split())\nprint(a + b)",
+};
 
-  const texto = veredictoLargo[fila.veredicto];
+function Veredicto({ intento }: { intento: Intento }) {
+  if (intento.estado === "cola") return <span className="juzgando">En cola…</span>;
+  if (intento.estado === "juzgando") return <span className="juzgando">Juzgando…</span>;
+
+  const v = intento.veredicto ?? "ie";
   return (
-    <span className={`veredicto veredicto--${fila.veredicto}`}>
-      {fila.caso ? `${texto} en el caso ${fila.caso}` : texto}
-    </span>
+    <>
+      <span className={`veredicto veredicto--${v}`}>{veredictoLargo[v]}</span>
+      {intento.detalle && v === "ce" && (
+        <details className="envio-log">
+          <summary>ver log del compilador</summary>
+          <pre className="code">{intento.detalle}</pre>
+        </details>
+      )}
+      {intento.detalle && v !== "ce" && v !== "ac" && <span className="envio-detalle">{intento.detalle}</span>}
+    </>
   );
 }
 
 export default function Envios({
-  iniciales,
   problemas,
-  usuario,
-  rating,
+  iniciales,
+  sesion,
+  unProblema = false,
 }: {
-  iniciales: EnvioFila[];
-  problemas: ProblemaDelSet[];
-  usuario: string;
-  rating: number;
+  /** Para los nombres de la tabla; el selector sólo ofrece los que están listos. */
+  problemas: ProblemaDeLaLista[];
+  /** Los envíos propios; vacío si no hay sesión. */
+  iniciales: Intento[];
+  /** Quién está navegando. Sin sesión se puede mirar, pero no enviar. */
+  sesion: { handle: string } | null;
+  /** En la página de un problema: sin selector ni columna de problema. */
+  unProblema?: boolean;
 }) {
-  const [filas, setFilas] = useState<Fila[]>(iniciales);
-  const [soloMios, setSoloMios] = useState(false);
-  const [problema, setProblema] = useState(problemas[0] ? `${problemas[0].letra} · ${problemas[0].nombre}` : "");
-  const [lenguaje, setLenguaje] = useState(LENGUAJES[0]);
+  const router = useRouter();
+  const ruta = usePathname();
+  const enviables = problemas.filter((p) => p.estado === "listo");
+  const [intentos, setIntentos] = useState(iniciales);
+  const [problemaId, setProblemaId] = useState(enviables[0]?.id ?? 0);
+  const problema = enviables.find((p) => p.id === problemaId);
+  const [lenguaje, setLenguaje] = useState<Lenguaje>(problema?.lenguajes[0] ?? "cpp");
   const [codigo, setCodigo] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [aviso, setAviso] = useState<string | null>(null);
   const [nuevo, setNuevo] = useState<number | null>(null);
+  const [enviando, iniciarEnvio] = useTransition();
   const tabla = useRef<HTMLDivElement>(null);
-  const timers = useRef<number[]>([]);
 
-  useEffect(() => () => timers.current.forEach(clearTimeout), []);
+  const nombres = new Map(problemas.map((p) => [p.id, p.nombre]));
 
-  const juzgando = filas.some((f) => f.estado && f.estado.fase !== "listo");
+  // --- Consulta del veredicto -------------------------------------------------
+  const pendientes = intentos
+    .filter((i) => i.estado !== "listo")
+    .map((i) => i.id)
+    .join(",");
 
-  function actualizar(id: number, cambio: Partial<Fila>) {
-    setFilas((fs) => fs.map((f) => (f.id === id ? { ...f, ...cambio } : f)));
+  useEffect(() => {
+    if (!pendientes) return;
+    const ids = pendientes.split(",").map(Number);
+    let vivo = true;
+    let consultas = 0;
+    let timer: number;
+
+    async function consultar() {
+      consultas++;
+      const respuestas = await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const r = await fetch(`/api/envios/${id}`, { cache: "no-store" });
+            return r.ok ? ((await r.json()) as Intento) : null;
+          } catch {
+            return null; // un corte de red pasajero: se reintenta en la próxima vuelta
+          }
+        }),
+      );
+      if (!vivo) return;
+
+      const frescos = respuestas.filter((r): r is Intento => r !== null);
+      // El juez no sabe quién envió ni cómo se llama el problema: eso se conserva.
+      setIntentos((xs) =>
+        xs.map((x) => {
+          const f = frescos.find((y) => y.id === x.id);
+          return f ? { ...f, usuario: x.usuario, problema: x.problema } : x;
+        }),
+      );
+      // Con un veredicto nuevo cambian los datos del servidor (la barra lateral).
+      if (frescos.some((f) => f.estado === "listo")) router.refresh();
+
+      if (consultas >= MAX_CONSULTAS) {
+        setAviso("El juez está tardando más de lo normal. Recarga la página en un rato para ver el veredicto.");
+        return;
+      }
+      timer = window.setTimeout(consultar, 1000);
+    }
+
+    timer = window.setTimeout(consultar, 1000);
+    return () => {
+      vivo = false;
+      clearTimeout(timer);
+    };
+  }, [pendientes, router]);
+
+  // --- Formulario ---------------------------------------------------------------
+  function elegirProblema(id: number) {
+    setProblemaId(id);
+    const p = enviables.find((x) => x.id === id);
+    if (p && !p.lenguajes.includes(lenguaje)) setLenguaje(p.lenguajes[0]);
   }
 
   function enviar(e: React.FormEvent) {
     e.preventDefault();
-    if (juzgando) return;
-
-    const id = Math.max(...filas.map((f) => f.id)) + 1;
-    setFilas((fs) => [
-      {
-        id,
-        cuando: "ahora",
-        usuario,
-        rating,
-        problema,
-        lenguaje,
-        veredicto: "ac",
-        tiempoMs: 0,
-        memoriaKb: 0,
-        estado: { fase: "cola" },
-      },
-      ...fs,
-    ]);
-    setNuevo(id);
-    setCodigo("");
-    tabla.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-
-    // Cola, luego un caso cada 350 ms, luego el veredicto.
-    const t = (ms: number, fn: () => void) => timers.current.push(window.setTimeout(fn, ms));
-    for (let c = 1; c <= CASOS; c++) {
-      t(900 + c * 350, () => actualizar(id, { estado: { fase: "juzgando", caso: c } }));
-    }
-    t(900 + (CASOS + 1) * 350, () =>
-      actualizar(id, { estado: { fase: "listo" }, tiempoMs: 31 + Math.floor(Math.random() * 40), memoriaKb: 3400 + Math.floor(Math.random() * 600) }),
-    );
+    if (!problema) return;
+    setError(null);
+    setAviso(null);
+    iniciarEnvio(async () => {
+      const r = await enviarSolucion(problema.id, lenguaje, codigo);
+      if (!r.ok) {
+        setError(r.error);
+        return;
+      }
+      setIntentos((xs) => [r.valor, ...xs]);
+      setNuevo(r.valor.id);
+      tabla.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }
-
-  const visibles = soloMios ? filas.filter((f) => f.usuario === usuario) : filas;
 
   return (
     <>
       <Bloque titulo="Enviar solución">
-        <CuerpoBloque>
-          <form className="enviar" onSubmit={enviar}>
-            <div className="enviar-fila">
-              <label>
-                Problema
-                <select value={problema} onChange={(e) => setProblema(e.target.value)}>
-                  {problemas.map((p) => (
-                    <option key={p.letra}>{`${p.letra} · ${p.nombre}`}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Lenguaje
-                <select value={lenguaje} onChange={(e) => setLenguaje(e.target.value)}>
-                  {LENGUAJES.map((l) => (
-                    <option key={l}>{l}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
+        {!sesion ? (
+          <Vacio>
+            <Link href={`/ingresar?volver=${encodeURIComponent(ruta)}`}>Ingresa</Link> o{" "}
+            <Link href={`/ingresar?registro=1&volver=${encodeURIComponent(ruta)}`}>crea una cuenta</Link> para
+            enviar soluciones.
+          </Vacio>
+        ) : enviables.length === 0 ? (
+          <Vacio>
+            No hay problemas listos para recibir envíos. <Link href="/problemas/nuevo">Crea uno</Link>.
+          </Vacio>
+        ) : (
+          <CuerpoBloque>
+            <form className="enviar" onSubmit={enviar}>
+              <div className={unProblema ? "enviar-fila enviar-fila--sola" : "enviar-fila"}>
+                {!unProblema && (
+                  <label>
+                    Problema
+                    <select value={problemaId} onChange={(e) => elegirProblema(Number(e.target.value))}>
+                      {enviables.map((p) => (
+                        <option key={p.id} value={p.id}>{`#${p.id} · ${p.nombre}`}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <label>
+                  Lenguaje
+                  <select value={lenguaje} onChange={(e) => setLenguaje(e.target.value as Lenguaje)}>
+                    {(problema?.lenguajes ?? []).map((l) => (
+                      <option key={l} value={l}>
+                        {nombreLenguaje[l]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
 
-            <label>
-              Código fuente
-              <textarea
-                className="enviar-codigo"
-                value={codigo}
-                onChange={(e) => setCodigo(e.target.value)}
-                spellCheck={false}
-                placeholder={"#include <bits/stdc++.h>\nusing namespace std;\n\nint main() {\n    // tu solución\n}"}
-              />
-            </label>
-
-            <div className="enviar-pie">
-              <label className="enviar-archivo">
-                o sube un archivo
-                <input type="file" />
+              <label>
+                Código fuente
+                <textarea
+                  className="enviar-codigo"
+                  value={codigo}
+                  onChange={(e) => setCodigo(e.target.value)}
+                  spellCheck={false}
+                  placeholder={PLANTILLAS[lenguaje]}
+                  required
+                />
               </label>
-              <button className="btn enviar-btn" type="submit" disabled={juzgando}>
-                {juzgando ? "Juzgando…" : "Enviar"}
-              </button>
-            </div>
-          </form>
-        </CuerpoBloque>
+
+              {error && (
+                <p className="form-error" role="alert">
+                  {error}
+                </p>
+              )}
+
+              <div className="enviar-pie">
+                <button className="btn enviar-btn" type="submit" disabled={enviando || !codigo.trim()}>
+                  {enviando ? "Enviando…" : "Enviar"}
+                </button>
+              </div>
+            </form>
+          </CuerpoBloque>
+        )}
       </Bloque>
 
       <div ref={tabla}>
-        <Bloque
-          titulo="Envíos recientes"
-          accion={
-            <span className="filtro">
-              <button type="button" className={soloMios ? undefined : "on"} onClick={() => setSoloMios(false)}>
-                Todos
-              </button>
-              <button type="button" className={soloMios ? "on" : undefined} onClick={() => setSoloMios(true)}>
-                Mis envíos
-              </button>
-            </span>
-          }
-        >
-          <div className="envios-scroll">
-            <table className="envios">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>Cuándo</th>
-                  <th>Quién</th>
-                  <th>Problema</th>
-                  <th>Lenguaje</th>
-                  <th>Veredicto</th>
-                  <th className="num">Tiempo</th>
-                  <th className="num">Memoria</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibles.map((f) => {
-                  const listo = !f.estado || f.estado.fase === "listo";
-                  const sinMedida = !listo || f.veredicto === "ce";
-                  return (
-                    <tr key={f.id} className={f.id === nuevo ? "envio-nuevo" : undefined}>
-                      <td className="mono faint">{f.id}</td>
-                      <td className="dim nowrap">{f.cuando}</td>
-                      <td>
-                        <Handle usuario={f.usuario} rating={f.rating} />
-                      </td>
-                      <td>
-                        <a href="/hilo">{f.problema}</a>
-                      </td>
-                      <td className="dim nowrap">{f.lenguaje}</td>
-                      <td>
-                        <Veredicto fila={f} />
-                      </td>
-                      <td className="num">{sinMedida ? "—" : `${f.tiempoMs} ms`}</td>
-                      <td className="num">{sinMedida ? "—" : `${numero(f.memoriaKb)} KB`}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+        <Bloque titulo={unProblema ? "Tus intentos" : "Tus envíos"} nota={`${intentos.length} en total`}>
+          {aviso && (
+            <p className="form-aviso" role="status">
+              {aviso}
+            </p>
+          )}
+          {intentos.length === 0 ? (
+            <Vacio>
+              {!sesion
+                ? `Ingresa para ver tus ${unProblema ? "intentos" : "envíos"}.`
+                : `Todavía no has enviado nada${unProblema ? " a este problema" : ""}.`}
+            </Vacio>
+          ) : (
+            <div className="envios-scroll">
+              <table className="envios">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Cuándo</th>
+                    {!unProblema && <th>Problema</th>}
+                    <th>Lenguaje</th>
+                    <th>Veredicto</th>
+                    <th className="num">Casos</th>
+                    <th className="num">Tiempo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {intentos.map((i) => {
+                    const listo = i.estado === "listo";
+                    return (
+                      <tr key={i.id} className={i.id === nuevo ? "envio-nuevo" : undefined}>
+                        <td className="mono faint">{i.id}</td>
+                        <td className="dim nowrap">{fecha(i.enviadoEn)}</td>
+                        {!unProblema && (
+                          <td>
+                            <Link href={`/problemas/${i.problemaId}`}>
+                              {i.problema ?? nombres.get(i.problemaId) ?? `#${i.problemaId}`}
+                            </Link>
+                          </td>
+                        )}
+                        <td className="dim nowrap">{nombreLenguaje[i.lenguaje] ?? i.lenguaje}</td>
+                        <td>
+                          <Veredicto intento={i} />
+                        </td>
+                        <td className="num">
+                          {listo && i.casosTotales !== null ? `${i.casosOk ?? 0}/${i.casosTotales}` : "—"}
+                        </td>
+                        <td className="num">{listo && i.tiempoMs !== null ? `${i.tiempoMs} ms` : "—"}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </Bloque>
       </div>
     </>

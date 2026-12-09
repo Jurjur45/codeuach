@@ -51,6 +51,11 @@
   border-color: color-mix(in srgb, var(--re) 30%, transparent);
   color: var(--re);
 }
+.badge--ie {
+  background: color-mix(in srgb, var(--gold) 20%, #fff);
+  border-color: color-mix(in srgb, var(--gold) 55%, transparent);
+  color: var(--ie);
+}
 .badge--pin {
   background: color-mix(in srgb, var(--gold) 26%, #fff);
   border-color: color-mix(in srgb, var(--gold) 62%, transparent);

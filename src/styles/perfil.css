@@ -263,6 +263,21 @@
   text-transform: uppercase;
 }
 
+/* --- Aviso de racha: hoy todavía no resuelve nada --- */
+.racha-aviso {
+  margin: 0 22px 12px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--crimson) 35%, var(--border));
+  border-radius: var(--radius);
+  background: var(--crimson-wash);
+  font-size: 13.5px;
+}
+@media (max-width: 680px) {
+  .racha-aviso {
+    margin-inline: 16px;
+  }
+}
+
 /* --- Rival: el siguiente a superar --- */
 .rival {
   display: flex;

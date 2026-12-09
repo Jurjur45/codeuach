@@ -1,3 +1,6 @@
 allowBuilds:
+  # Descargan el motor de migraciones de Prisma (prisma migrate).
+  '@prisma/engines': true
+  prisma: true
   sharp: false
   unrs-resolver: false

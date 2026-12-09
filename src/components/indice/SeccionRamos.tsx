@@ -7,18 +7,14 @@ export default function SeccionRamos({ categoria }: { categoria: Categoria }) {
   const hayFilas = categoria.filas.length > 0;
 
   return (
-    <Bloque
-      titulo={categoria.titulo}
-      nota={categoria.nota}
-      accion={hayFilas ? <a href="#">marcar como leído</a> : undefined}
-    >
+    <Bloque titulo={categoria.titulo} nota={categoria.nota}>
       {!hayFilas ? (
         <Vacio>{categoria.vacio}</Vacio>
       ) : (
         <>
           <div className="colhead">
             <span />
-            <span>Ramo</span>
+            <span>Sección</span>
             <span className="n">Problemas</span>
             <span className="n">Envíos</span>
             <span>Último envío</span>

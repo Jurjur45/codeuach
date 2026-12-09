@@ -1,11 +1,50 @@
 # Modelo de datos de CodeUACh
 
-El esquema vive en [`prisma/schema.prisma`](../prisma/schema.prisma). Está escrito
-en sintaxis de Prisma porque se lee bien y, si decidimos usarlo, `prisma migrate dev`
-genera el SQL sin reescribir nada. **Todavía no está instalado**: por ahora el
-archivo es documentación, no código que corra.
+El esquema vive en [`prisma/schema.prisma`](../prisma/schema.prisma) y corre con
+**Prisma 7 sobre el PostgreSQL de Supabase**. La primera migración está en
+[`prisma/migrations/`](../prisma/migrations/).
 
 Este documento explica por qué el esquema quedó así y qué falta decidir.
+
+---
+
+## Cómo se reparte el trabajo con Supabase y con el juez
+
+| Quién | Qué guarda |
+|---|---|
+| **Juez virtual** | Lo necesario para juzgar: enunciado, ejemplos, casos ocultos con sus salidas, límites, lenguajes y el veredicto. |
+| **Nuestra base (Supabase)** | Lo que el juez no sabe: quién es quién, ramos, inscripciones, plazos, puntajes, rating, foro y **quién envió qué**. |
+| **Supabase Auth** | Contraseñas y verificación del correo. `Usuario.id` es el mismo id de `auth.users`. |
+
+`Problema.juezId` y `Envio.juezId` enlazan cada fila con su par en el juez.
+
+Que CodeUACh entre al juez con **una sola cuenta de servicio** tiene una
+consecuencia directa: para el juez, todos los envíos son de esa cuenta. El
+autor de cada envío sólo existe en nuestra tabla `envios`, así que todo envío
+debe guardarse aquí en el mismo momento en que se manda al juez.
+
+**Cómo se usa Supabase.** Sólo como base PostgreSQL y como proveedor de login.
+Todas las consultas pasan por el servidor de Next.js con Prisma; el navegador
+nunca lee la base directamente. Por eso la migración inicial activa RLS en todas
+las tablas sin ninguna política: así la API REST que Supabase publica sola no
+puede leer ni escribir nada, y los permisos viven en un solo lugar, el código
+del servidor.
+
+### Lo que cambió respecto del primer borrador del esquema
+
+- `CasoDePrueba` y `ResultadoCaso` se fueron: los casos viven en el juez, que
+  no informa resultados por caso.
+- `Problema` ya no guarda enunciado ni límites (están en el juez); suma
+  `juezId` y `estado` (`PREPARANDO`, `LISTO`, `ERROR`). El título se copia
+  para poder listar sin llamar al juez.
+- `Envio` suma `juezId` y `detalle` (antes `mensajeCompilador`), y pierde
+  `memoriaMaxKb`: el juez no mide memoria. Guarda el código porque el juez no
+  lo devuelve.
+- `Lenguaje` queda en `CPP` y `PYTHON`, los dos que acepta el juez.
+- El veredicto `MEMORIA_EXCEDIDA` desaparece: el juez la informa como error de
+  ejecución.
+- `Usuario` pierde `claveHash` y `correoVerificadoEn` (los maneja Supabase
+  Auth) y su `id` pasa a ser el UUID de la cuenta de Supabase.
 
 ---
 
@@ -105,9 +144,8 @@ Ninguna de estas la garantiza la base por sí sola:
 2. **Visibilidad.** Un estudiante sólo ve las asignaciones de ramos donde su
    inscripción está `APROBADA`. La práctica libre es la excepción: abierta a
    cualquier cuenta.
-3. **Casos ocultos.** `CasoDePrueba.entrada` y `salidaEsperada` no salen nunca de la
-   API salvo que `esEjemplo = true`. `ResultadoCaso.salidaObtenida` se guarda sólo
-   para casos de ejemplo, por lo mismo.
+3. **Casos ocultos.** Viven sólo en el juez, que nunca los devuelve. Lo único
+   que vemos de ellos es cuántos pasó un envío.
 4. **Plazo vencido.** Un envío posterior a `AsignacionProblema.cierraEn` se juzga
    igual, pero queda con `puntajeObtenido = 0`. Se sigue corrigiendo porque la idea
    del proyecto es practicar, no solo calificar.
@@ -115,33 +153,29 @@ Ninguna de estas la garantiza la base por sí sola:
    `puntajeObtenido` de sus envíos, no el último ni la suma.
 6. **`ERROR_INTERNO` no es culpa del estudiante.** No cuenta como intento, no afecta
    el rating y hay que reencolarlo.
-7. **Un problema pasa a libre** (`libreDesde`) cuando venció el plazo en *todas* sus
+7. **Ningún envío queda colgado.** Si el estudiante cierra la pestaña antes del
+   veredicto, nadie vuelve a consultarlo. Una tarea programada debe recorrer los
+   envíos en `EN_COLA` o `JUZGANDO` (está indexado por `estado`) y completarlos.
+8. **Un problema pasa a libre** (`libreDesde`) cuando venció el plazo en *todas* sus
    asignaciones. Es una tarea programada, no algo que pase solo.
-8. **Bajas lógicas.** `Usuario.desactivadoEn` y `Mensaje.eliminadoEn` en vez de
+9. **Bajas lógicas.** `Usuario.desactivadoEn` y `Mensaje.eliminadoEn` en vez de
    borrar: un borrado real dejaría huecos en los hilos y rompería el historial.
 
 ---
 
 ## Lo que queda por decidir
 
-**Dónde viven las entradas grandes.** Un caso con una palabra de 10⁵ letras son
-100 KB; un problema con 40 casos así son 4 MB en una fila de Postgres. Por eso
-`CasoDePrueba` tiene los campos `entradaRuta` y `salidaEsperadaRuta`. Falta elegir
-el almacenamiento (disco del servidor, S3, Vercel Blob) y el umbral a partir del
-cual se usa la ruta en vez del texto.
-
-**Autenticación.** El esquema tiene `Usuario.claveHash` opcional, pensando en que
-la identidad sea el correo institucional. Si usamos NextAuth hay que agregar sus
-tablas (`Account`, `Session`, `VerificationToken`). Si el ingreso fuera vía la cuenta
-UACh directamente, `claveHash` sobra.
+**Dominios permitidos.** Supabase Auth acepta cualquier correo; hay que decidir
+si se limita a `@uach.cl` y `@alumnos.uach.cl` y hacerlo cumplir al crear la fila
+de `Usuario`.
 
 **Fórmula del rating.** Está el registro de los cambios, no cómo se calculan. Hay que
 definir cuánto sube resolver un problema de dificultad *d*, si hay decaimiento por
 inactividad y si los concursos usan Elo.
 
-**Puntaje parcial.** `CasoDePrueba.grupo` y `puntos` están puestos para soportar
-subtareas, pero no decidimos si la etapa 1 las usa. Si no, todos los casos van con
-`grupo = 0` y el puntaje es todo o nada.
+**Puntaje parcial.** El juez se detiene en el primer caso que falla, así que hoy
+el puntaje es todo o nada. Para subtareas habría que pedirle al juez grupos de
+casos.
 
 **Concursos, editoriales con voto y detección de plagio** son etapa 2 según el
 alcance del README. Nada en este esquema los estorba: los concursos serían una tabla
@@ -159,7 +193,7 @@ alcance del README. Nada en este esquema los estorba: los concursos serían una 
 | Índice: top rating | `Usuario` ordenado por `rating`, delta desde `CambioRating` |
 | Índice: color del handle | `rating` → rango; el color sale de `Facultad.colorHex` |
 | Hilo: enunciado fijado | `Hilo.tipo = PROBLEMA`, primer `Mensaje`, `fijado = true` |
-| Hilo: tabla de casos | `ResultadoCaso` del envío, sólo los de ejemplo con detalle |
+| Hilo: resultado del envío | `Envio.casosCorrectos` / `casosTotales` y `detalle` |
 | Hilo: «2 personas marcaron útil» | conteo de `VotoUtil` |
 | Barra lateral: «tu estado aquí» | `Envio` del usuario en esa asignación |
 
@@ -176,10 +210,8 @@ Facultad ──< Carrera ──< Usuario
         │            (autor)  │               │             │
         │                     │               │             │
       Ramo ──< AsignacionProblema >───────────┘             │
-        │            │     │                                │
-        │            │     └──< CasoDePrueba ──< ResultadoCaso
-        │            │
-        │          Hilo ──< Mensaje ──< VotoUtil
+        │            │                                      │
+        │          Hilo ──< Mensaje ──< VotoUtil ───────────┘
         │
         └──< PuntajeRamo
 
@@ -187,4 +219,8 @@ Usuario ──< CambioRating
 Problema ──< TemaEnProblema >── Tema
 Problema ──1 Editorial
 Inscripcion ──< MovimientoInscripcion
+
+Problema.juezId ─── problema en el juez   (enunciado, casos, límites)
+Envio.juezId    ─── envío en el juez      (veredicto)
+Usuario.id      ─── auth.users (Supabase Auth)
 ```

@@ -1,4 +1,5 @@
 import Bloque, { CuerpoBloque } from "@/components/layout/Bloque";
+import Handle from "@/components/ui/Handle";
 import { oRaya } from "@/lib/formato";
 import type { Estadisticas as Datos } from "@/lib/tipos";
 
@@ -24,10 +25,7 @@ export default function Estadisticas({ datos }: { datos: Datos }) {
         {datos.miembroMasReciente && (
           <p className="faint nota-sesion">
             El miembro más reciente es{" "}
-            <a className="u r1" href="#">
-              {datos.miembroMasReciente}
-            </a>
-            .
+            <Handle usuario={datos.miembroMasReciente.handle} rating={datos.miembroMasReciente.rating} />.
           </p>
         )}
       </CuerpoBloque>

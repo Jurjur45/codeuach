@@ -1,9 +1,12 @@
 import Avatar from "@/components/ui/Avatar";
+import Handle from "@/components/ui/Handle";
 import { CORTES, insignia, rango, siguienteRango } from "@/lib/rango";
 import type { PerfilUsuario } from "@/lib/tipos";
 
 /** La evolución del rating en las últimas semanas, como línea mínima. */
-function Evolucion({ puntos }: { puntos: number[] }) {
+function Evolucion({ puntos: originales }: { puntos: number[] }) {
+  // Con un solo punto no hay línea que dibujar: se repite para que sea plana.
+  const puntos = originales.length >= 2 ? originales : [originales[0] ?? 0, originales[0] ?? 0];
   const w = 220;
   const h = 64;
   const pad = 6;
@@ -52,7 +55,7 @@ export default function PanelUsuario({ perfil }: { perfil: PerfilUsuario }) {
           <div>
             <p className="heroe-saludo">¡Hola de nuevo!</p>
             <h2 className="heroe-nombre">{perfil.handle}</h2>
-            <p className="heroe-sub">{perfil.carrera}</p>
+            {perfil.carrera && <p className="heroe-sub">{perfil.carrera}</p>}
             <p className="heroe-rango">
               <img src={insignia(r.nombre)} alt="" className="rango-img" />
               <span>{r.nombre}</span>
@@ -132,23 +135,43 @@ export default function PanelUsuario({ perfil }: { perfil: PerfilUsuario }) {
         ))}
       </dl>
 
+      {perfil.racha > 0 && !perfil.rachaHoy && (
+        <p className="racha-aviso" role="status">
+          Hoy todavía no resuelves ningún problema. Resuelve uno antes de la medianoche para no perder tu
+          racha de <strong>{perfil.racha} {perfil.racha === 1 ? "día" : "días"}</strong>.
+        </p>
+      )}
+
       {perfil.rival && (
         <div className="rival">
           {perfil.puesto === 1 ? (
             <span>
               Eres el <strong>#1 del ranking</strong>.{" "}
-              <a className={`u ${rango(perfil.rival.rating).clase}`} href="#">
-                {perfil.rival.handle}
-              </a>{" "}
-              te sigue a <strong>{distanciaRival} puntos</strong>: defiende tu puesto.
+              <Handle usuario={perfil.rival.handle} rating={perfil.rival.rating} />{" "}
+              {distanciaRival === 0 ? (
+                <>
+                  te sigue <strong>empatado</strong>: defiende tu puesto.
+                </>
+              ) : (
+                <>
+                  te sigue a <strong>{distanciaRival} puntos</strong>: defiende tu puesto.
+                </>
+              )}
             </span>
           ) : (
             <span>
-              Estás a <strong>{distanciaRival} puntos</strong> de superar a{" "}
-              <a className={`u ${rango(perfil.rival.rating).clase}`} href="#">
-                {perfil.rival.handle}
-              </a>{" "}
-              y quedarte con el puesto <strong>#{perfil.rival.puesto}</strong>.
+              {distanciaRival === 0 ? (
+                <>
+                  Estás empatado en rating con <Handle usuario={perfil.rival.handle} rating={perfil.rival.rating} />,
+                  que va en el puesto <strong>#{perfil.rival.puesto}</strong>: resuelve un problema más para pasarle.
+                </>
+              ) : (
+                <>
+                  Estás a <strong>{distanciaRival} puntos</strong> de superar a{" "}
+                  <Handle usuario={perfil.rival.handle} rating={perfil.rival.rating} /> y quedarte con el puesto{" "}
+                  <strong>#{perfil.rival.puesto}</strong>.
+                </>
+              )}
             </span>
           )}
         </div>

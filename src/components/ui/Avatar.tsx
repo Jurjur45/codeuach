@@ -13,7 +13,7 @@ function colorDe(handle: string) {
 export default function Avatar({ handle }: { handle: string }) {
   return (
     <div className="avatar" style={{ background: colorDe(handle) }} aria-hidden="true">
-      {handle.replace(/^prof\./, "").slice(0, 1).toUpperCase()}
+      {handle.slice(0, 1).toUpperCase()}
     </div>
   );
 }

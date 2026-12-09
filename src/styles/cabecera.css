@@ -74,6 +74,8 @@
   margin-left: auto;
 }
 .search input {
+  -webkit-appearance: none;
+  appearance: none;
   width: 210px;
   padding: 7px 11px;
   border: 1px solid var(--border-strong);

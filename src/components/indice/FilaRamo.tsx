@@ -11,9 +11,13 @@ export default function FilaRamo({ fila }: { fila: Fila }) {
       <IconoEstado tipo={fila.icono} />
 
       <div className="rmain">
-        <Link className="rtitle" href="/hilo">
-          {fila.titulo}
-        </Link>
+        {fila.href ? (
+          <Link className="rtitle" href={fila.href}>
+            {fila.titulo}
+          </Link>
+        ) : (
+          <span className="rtitle">{fila.titulo}</span>
+        )}
         <span className="rdesc">{fila.desc}</span>
         {fila.etiquetas && fila.etiquetas.length > 0 && (
           <span className="rtags">
@@ -36,7 +40,7 @@ export default function FilaRamo({ fila }: { fila: Fila }) {
         <div className="last">
           {fila.ultimo ? (
             <>
-              <Link href="/hilo">{fila.ultimo.que}</Link>
+              <Link href={fila.ultimo.href}>{fila.ultimo.que}</Link>
               <span className="when">
                 por <Handle usuario={fila.ultimo.quien} rating={fila.ultimo.rating} /> ·{" "}
                 {fila.ultimo.cuando}

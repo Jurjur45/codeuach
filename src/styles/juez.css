@@ -1,0 +1,293 @@
+/* ==========================================================================
+   Juez virtual: problemas, envíos reales y formularios
+   ========================================================================== */
+
+/* --- Mensajes de formulario --- */
+.form-error {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--wa) 30%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--wa) 7%, #fff);
+  color: var(--wa);
+  font-size: 13px;
+}
+.form-aviso {
+  margin: 0;
+  padding: 9px 16px;
+  border-bottom: 1px solid color-mix(in srgb, var(--gold) 60%, transparent);
+  background: color-mix(in srgb, var(--gold) 18%, #fff);
+  color: #5c4100;
+  font-size: 13px;
+}
+.form-ayuda {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 400;
+}
+
+/* --- Veredictos reales --- */
+.veredicto--ie { color: var(--ie); }
+.resumen-relleno--ie { background: var(--ie); }
+
+.envio-detalle {
+  display: block;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.envio-log summary {
+  color: var(--text-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+.envio-log pre.code {
+  max-width: 520px;
+  max-height: 240px;
+  margin: 6px 0 0;
+  overflow: auto;
+  font-size: 11.5px;
+  white-space: pre;
+}
+
+/* --- Estado de un problema --- */
+.estado-problema {
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.estado-problema--listo { color: var(--ac); }
+.estado-problema--error { color: var(--wa); }
+.estado-problema--preparando {
+  color: var(--text-dim);
+  animation: latido 1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .estado-problema--preparando {
+    animation: none;
+  }
+}
+
+/* --- Enunciado de un problema del juez --- */
+.enunciado-juez .enunciado {
+  white-space: pre-wrap;
+}
+.enunciado-juez h3 {
+  margin: 20px 0 8px;
+  font-family: var(--font-title);
+  font-size: 19px;
+  font-weight: 600;
+}
+.ejemplo {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.ejemplo pre.code {
+  min-height: 42px;
+  white-space: pre;
+}
+@media (max-width: 680px) {
+  .ejemplo {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+}
+
+/* --- Formularios de envío y de problema --- */
+.enviar-fila--sola {
+  grid-template-columns: minmax(0, 260px);
+}
+.enviar-fila--tres {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: end;
+}
+.enviar input[type="text"],
+.enviar input[type="number"] {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+.enviar input:focus {
+  border-color: var(--crimson);
+  outline: 2px solid var(--crimson-wash);
+}
+.form-problema > label,
+.form-problema > fieldset,
+.form-problema > .enviar-fila {
+  margin-bottom: 14px;
+}
+.form-problema > .form-error {
+  margin: 0 0 14px;
+}
+.form-texto {
+  min-height: 140px;
+  resize: vertical;
+  line-height: 1.55;
+}
+.form-texto--chico {
+  min-height: 60px;
+}
+.enviar-codigo--chico {
+  min-height: 64px;
+  margin-top: 0 !important;
+}
+
+.lista-entradas {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.lista-entradas legend {
+  padding: 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.lista-entradas > label {
+  margin-bottom: 10px;
+}
+.lista-entradas-fila {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.lista-entradas-fila > .mono {
+  padding-top: 8px;
+  text-align: right;
+}
+
+.form-checks {
+  display: flex;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.form-checks legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 600;
+}
+.form-checks label {
+  display: flex !important;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 0;
+  color: var(--text) !important;
+  font-size: 13px !important;
+  font-weight: 400 !important;
+}
+.form-checks input {
+  accent-color: var(--crimson);
+}
+
+/* --- Botones --- */
+.btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.btn--chico {
+  width: auto;
+  padding: 5px 11px;
+  font-size: 12px;
+}
+.btn--peligro {
+  border-color: var(--wa);
+  background: var(--wa);
+}
+.btn--peligro:hover {
+  border-color: color-mix(in srgb, var(--wa) 80%, #000);
+  background: color-mix(in srgb, var(--wa) 80%, #000);
+}
+
+/* --- Bienvenida en la portada, sin sesión --- */
+.bienvenida-acciones {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0 0;
+}
+
+/* --- Ingreso y registro --- */
+.form-ingreso {
+  max-width: 380px;
+  margin-top: 14px;
+}
+.form-ingreso .btn {
+  margin-top: 6px;
+}
+.form-ingreso .form-error,
+.form-ingreso .form-aviso {
+  margin: 0 0 10px;
+}
+.form-aviso--suelto {
+  border: 1px solid color-mix(in srgb, var(--gold) 60%, transparent);
+  border-radius: var(--radius-sm);
+}
+.login input[type="email"] {
+  width: 100%;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+/* El filtro de pestañas, sobre fondo claro en vez de la barra carmesí. */
+.filtro--claro {
+  border-color: var(--border-strong);
+}
+.filtro--claro button {
+  padding: 5px 14px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+.filtro--claro button.on {
+  background: var(--crimson);
+  color: #fff;
+}
+
+/* --- Sesión en la tira superior --- */
+.strip-sesion {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+.strip-sesion .u {
+  color: #fff !important;
+}
+.strip-sesion button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #d6d2cb;
+  font: inherit;
+  cursor: pointer;
+}
+.strip-sesion button:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+
+@media (max-width: 680px) {
+  .enviar-fila--tres {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
